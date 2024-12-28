@@ -315,8 +315,8 @@ def count_images_os(folder_path):
 if __name__ == "__main__":
     tag = "raidenshogun"
     page_idx = 1
-    max_images_posts = 2
-    output_folder = os.path.join("pixiv_images",tag)
+    max_images_posts = 1
+    output_folder = os.path.join("scraped_datasets/pixiv_images",tag)
     file_name = tag+"img"
     stopped_at_download_idx = 0
     driver = None
