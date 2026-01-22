@@ -3,14 +3,14 @@ from tkinter import filedialog, ttk
 
 import time
 import os
-import urllib
+from urllib.parse import unquote
 import threading
 import json
 from lib_cookies import PixivCookies
 from pixiv_scraper.pixiv_api_scraper import PixivScraper
 from zerochan_scraper.zerochan_api_scraper import ZeroChanScraper
 
-HISTORY = 'user_histroy.json'
+HISTORY = 'user_history.json'
 
 def count_images_os(folder_path):
     image_extensions = ('.jpg', '.jpeg', '.png', '.gif', '.bmp', '.webp')
@@ -34,7 +34,7 @@ def run_scraper():
             max_images_posts=int(num_entry.get()),
             page_idx=int(page_idx.get()),
             output_folder=output_folder,
-            file_name = urllib.parse.unquote(tag_entry.get()),
+            file_name = unquote(tag_entry.get()),
             browser = str.lower(browser_var.get()),
             pixiv_cookies_manager = PixivCookies()
         )
@@ -49,7 +49,8 @@ def run_scraper():
             max_images_posts=int(num_entry.get()),
             page_idx=int(page_idx.get()),
             output_folder=output_folder,
-            file_name = urllib.parse.unquote(tag_entry.get())
+            file_name = unquote(tag_entry.get()) 
+
         )
         scraper.scrape()
         end_time = time.time()

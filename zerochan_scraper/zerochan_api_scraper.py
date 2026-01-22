@@ -22,17 +22,24 @@ class ZeroChanScraper():
         self.page_idx = page_idx
         self.output_folder = output_folder
         self.file_name = file_name
-        self.session = None
-        self.progress_bar = None
+        self.session = requests.Session()
+        self.progress_bar = tqdm(
+                total=self.max_images_posts,
+                desc="Scraping Images",
+                unit="Image",
+                bar_format="{l_bar}{bar}| {n_fmt}/{total_fmt} [{elapsed}<{remaining}]",
+                colour='red',
+                leave=True
+            ) 
         self.lock = Lock()
 
     def _make_session(self):
-        session = requests.Session()
-        adapter = requests.adapters.HTTPAdapter(
-            pool_connections=25,
-            pool_maxsize=25,
+        session = self.session
+        adapter = requests.adapters.HTTPAdapter( #type: ignore
+            pool_connections=15,
+            pool_maxsize=30,
             max_retries=Retry(
-                total=4,
+                total=3,
                 backoff_factor=1,  # Wait: 1s, 2s, 4s, etc.
                 status_forcelist=[503]
             )
@@ -45,52 +52,43 @@ class ZeroChanScraper():
         session.mount('https://', adapter)
         return session
     
-    def extract_posts(self):
+    def extract_posts(self) -> list[int] | None:
+        all_ids = []
         search_url = f"{self.base_url}/{self.tag}" + (f"?p={self.page_idx}" if self.page_idx>1 else '')
-        all_ids = set()
-        retrieved_posts_ids = []
+
         try:
             response = self.session.get(search_url)
             if response.status_code != 200:
                 print(f"{response.status_code} is the status code : not 200")
-                return []
+                return None
 
-            soup = BeautifulSoup(response.text, 'html.parser')
-            posts_section = soup.find('ul', class_='medium-thumbs')
+            posts_section = BeautifulSoup(response.text, 'html.parser').find('ul', class_='medium-thumbs')
             if not posts_section:
                 print("No posts container found")
-                return []
-            posts_ids = posts_section.find_all('li')
-            for post in posts_ids:
-                extracted_id = post.get('data-id')
-                if extracted_id:
-                    all_ids.add(extracted_id)
+                return None
+            all_ids = [ post.get('data-id', None) for post in posts_section.find_all('li') if post.get('data-id', None)]
             if self.max_images_posts >= len(all_ids):
                 self.page_idx +=1
-            retrieved_posts_ids = list(all_ids)[:self.max_images_posts]
-            
-            return retrieved_posts_ids
+            return all_ids[:self.max_images_posts]
         except Exception as e:
             print(f"Error occurred in extract_posts: {e}")
-            return []
+            return None
 
-    def extract_srcs(self,post_id: int):
-        images_srcs = [] 
+    def extract_srcs(self,post_id: int) -> tuple[str, int] | None:
         search_url = f"https://www.zerochan.net/{post_id}"
         try:
             response = self.session.get(search_url)
             if response.status_code != 200:
                 print(f"{response.status_code} is the status code : not 200")
-                return []
-            soup = BeautifulSoup(response.text, 'html.parser')
-            script_tag = soup.find("script", type="application/ld+json")
-            image_src = json.loads(script_tag.string).get("contentUrl")
-            #print(f"{post_id} : {image_src}")
-            images_srcs.append((image_src, post_id))
+                return None
+            
+            script_tag =  BeautifulSoup(response.text, 'html.parser').find("script", type="application/ld+json")
+            if script_tag:
+                image_src = json.loads(script_tag.string).get("contentUrl")
+                return (str(image_src), post_id)
         except Exception as e:
             print(f"Error processing post {post_id}: {str(e)}")
-
-        return images_srcs
+        return None
 
     def download_image(self,session: requests.Session,idx: int,image_src: str,post_id: int):
         timestamp = datetime.now().strftime("%Y%m%d_%H%M%S")
@@ -111,37 +109,29 @@ class ZeroChanScraper():
                     image.write(response.content)
                 with self.lock:
                     self.progress_bar.update(1)
-                    time.sleep(0.0005)
+                    # time.sleep(0.0005)
             except Exception as e:
                 print(f"Image {image_src} Is Not Downloaded")
         except Exception as e:
             print(f"Error downloading image {image_name}:{e}")
 
-    def multi_threading_extract_srcs(self, posts_ids: list[int]):
+    def multi_threading_extract_srcs(self, posts_ids: list[int]) -> list[tuple[str, int]] | None:
         print("Multi Threading Of SRCs Extraction BEGIN....")
-        combined_images_srcs = set()
-        combined_posts_ids = []
-        
+        all_results = []
         with THREAD.ThreadPoolExecutor(max_workers=MAX_WORKERS_EXTRACT_SRCS) as EXE:
             try:
-                all_results = []
                 results = EXE.map(self.extract_srcs, posts_ids)
-                
-                for result in results:
-                    all_results.extend(result)
-                
-                for img_src, post_id in all_results:
-                    combined_images_srcs.add(img_src)
-                    combined_posts_ids.append(post_id)
+                if results:
+                    all_results = [ (elem1, elem2) for result in results if result for elem1, elem2 in result]
             except Exception as e:
                 print(f"Exception Occurred During Multi Threading Extract Srcs: {e}")
-                return set(), []                
+                return None      
+        return all_results
 
-        print(f"All Srcs Located With Total {len(combined_images_srcs)} : Combined Posts Urls : {len(combined_posts_ids)}")
-        return combined_images_srcs, combined_posts_ids
-
-    def multi_threading_download_images(self,images_srcs: list[str],posts_ids: list[int]):
+    def multi_threading_download_images(self,images_posts:  list[tuple[str, int]]) -> None:
         print("Multi Threading Of Downloading Images BEGIN....")
+        images_srcs = [ elem1 for elem1,_ in images_posts]
+        posts_ids = [ elem2 for _,elem2 in images_posts]
         with THREAD.ThreadPoolExecutor(max_workers=MAX_WORKERS_DOWNLOAD_IMAGES) as executor:
             executor.map(
                 lambda args: self.download_image(self.session, *args),
@@ -155,29 +145,21 @@ class ZeroChanScraper():
     def scrape(self):
         try:
             os.makedirs(self.output_folder,exist_ok=True)
-            self.progress_bar = tqdm(
-                total=self.max_images_posts,
-                desc="Scraping Images",
-                unit="Image",
-                bar_format="{l_bar}{bar}| {n_fmt}/{total_fmt} [{elapsed}<{remaining}]",
-                colour='red',
-                leave=True
-            )
             while self.max_images_posts > 0:
-                if self.max_images_posts <= 0:
-                    break
+
                 self.session = self._make_session()
                 retrieved_posts_ids = self.extract_posts()
-                if len(retrieved_posts_ids) == 0:
+                if not retrieved_posts_ids:
                     print("extract_posts returned nothing...")
                     break
+                retrieved_posts_len = len(retrieved_posts_ids)
                 try:
-                    images_srcs,posts_ids= self.multi_threading_extract_srcs(retrieved_posts_ids)
-                    if not images_srcs:
+                    images_posts = self.multi_threading_extract_srcs(retrieved_posts_ids)
+                    if not images_posts:
                         print("multithreading extract srcs returned nothing...")
                         break
-                    self.multi_threading_download_images(images_srcs,posts_ids)
-                    self.max_images_posts -= len(retrieved_posts_ids)
+                    self.multi_threading_download_images(images_posts)
+                    self.max_images_posts = max(0, self.max_images_posts - retrieved_posts_len)
                 except Exception as e:
                     print(f"Failed to process post after we retrieved the posts in scrap method: {e}")
                     continue
